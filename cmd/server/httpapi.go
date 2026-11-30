@@ -262,6 +262,10 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
+	if s.ownerBillingLocked(r.Context(), u) {
+		writeJSON(w, http.StatusPaymentRequired, map[string]string{"error": "assinatura em atraso", "code": "billing_locked"})
+		return
+	}	
 	s.broker.serveSSE(w, r, u.ID, u.ID, u.TenantID(), u.IsSuperAdmin())
 }
 
