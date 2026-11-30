@@ -160,8 +160,12 @@ const AppShellInner = ({ children }: { children: ReactNode }) => {
   }
   const filterAllowed = (arr: (NavItem & { perm: Permission; feat?: string })[]): NavItem[] =>
     arr.filter((it) => hasPermission(user, it.perm));
-  const principalItems = filterAllowed(principal);
-  const aplicacoesItems = filterAllowed(aplicacoes);
+  // Empresa suspensa por atraso: o dono só vê "Minha assinatura".
+  const billingLocked = !!user?.billing?.locked;
+  const principalItems = billingLocked ? [] : filterAllowed(principal);
+  const aplicacoesItems = billingLocked
+    ? filterAllowed(aplicacoes).filter((it) => it.to === "/subscription")
+    : filterAllowed(aplicacoes);
   const settingsItem: NavItem = { to: "/chats", icon: MessageSquare, label: t("nav.chats", { defaultValue: "Chat" }) };
 
   const isActive = (to: string) => loc.pathname === to || loc.pathname.startsWith(to + "/");
@@ -319,7 +323,16 @@ const AppShellInner = ({ children }: { children: ReactNode }) => {
             {user && <UserMenu />}
           </div>
         </header>
-        
+        {user?.billing?.status === "overdue" && !loc.pathname.startsWith("/subscription") && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            <span>
+              Pagamento em atraso. Sua conta será suspensa em {user.billing.graceDaysLeft ?? 0} dia(s) se não for regularizado.
+            </span>
+            <Link to="/subscription" className="rounded bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700">
+              Pagar agora
+            </Link>
+          </div>
+        )}        
         <main className={`min-h-0 flex-1 px-4 sm:px-6 ${loc.pathname.startsWith("/chats") ? "overflow-hidden py-3" : "overflow-auto py-5"}`}>
           {children}
         </main>
