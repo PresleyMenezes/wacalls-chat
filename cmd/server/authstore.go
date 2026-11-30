@@ -256,6 +256,9 @@ func (s *authStore) Login(ctx context.Context, email, password string) (UserRow,
 	if !u.Active || s.accountBlocked(ctx, u.ID) {
 		return UserRow{}, "", ErrInactive
 	}
+	if u.ParentID != "" && s.companySuspended(ctx, u.ParentID) {
+		return UserRow{}, "", ErrBillingSuspended
+	}
 	roles, err := s.RolesFor(ctx, u.ID)
 	if err != nil {
 		return UserRow{}, "", err
@@ -324,6 +327,9 @@ func (s *authStore) UserByToken(ctx context.Context, token string) (UserRow, err
 	if !u.Active || s.accountBlocked(ctx, u.ID) {
 		return UserRow{}, ErrInactive
 	}
+	if u.ParentID != "" && s.companySuspended(ctx, u.ParentID) {
+		return UserRow{}, ErrBillingSuspended
+	}	
 	roles, err := s.RolesFor(ctx, u.ID)
 	if err != nil {
 		return UserRow{}, err
