@@ -60,6 +60,10 @@ export const RequireAuth = ({ children, adminOnly = false, superAdminOnly = fals
   if (!user) {
     return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
   }
+  // Assinatura suspensa por atraso: o dono só pode ficar na tela de pagamento.
+  if (user.billing?.locked && loc.pathname !== "/subscription") {
+    return <Navigate to="/subscription" replace />;
+  }  
   if (adminOnly && !user.roles.includes("admin")) {
     return <Navigate to="/" replace />;
   }
