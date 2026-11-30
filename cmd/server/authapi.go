@@ -208,6 +208,9 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		"queueIds":     queueIds,
 		"isSuperAdmin": isSuperAdmin,
 	}
+	if bm := s.billingMeta(r.Context(), u.ID, u.ParentID); bm != nil {
+		userOut["billing"] = bm
+	}	
 	writeJSON(w, http.StatusOK, map[string]any{"user": userOut})
 }
 
@@ -231,16 +234,20 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 			queueIds = ids
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": map[string]any{
+	meOut := map[string]any{
 		"id": u.ID, "email": u.Email, "name": u.Name, "roles": u.Roles,
 		"companyName": u.CompanyName, "cpf": u.CPF, "active": u.Active,
 		"signatureEnabled": u.SignatureEnabled, "signature": u.Signature,
-		"avatarUrl":     u.AvatarURL,
-		"permissions":   u.Permissions,
-		"parentId":      u.ParentID,
-		"queueIds":      queueIds,
-		"isSuperAdmin":  u.IsSuperAdmin(),
-	}})
+		"avatarUrl":    u.AvatarURL,
+		"permissions":  u.Permissions,
+		"parentId":     u.ParentID,
+		"queueIds":     queueIds,
+		"isSuperAdmin": u.IsSuperAdmin(),
+	}
+	if bm := s.billingMeta(r.Context(), u.ID, u.ParentID); bm != nil {
+		meOut["billing"] = bm
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": meOut})
 }
 
 func (s *server) needsSignup(r *http.Request) bool {
