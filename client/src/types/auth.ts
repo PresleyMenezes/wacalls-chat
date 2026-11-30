@@ -14,6 +14,7 @@ export type AuthUser = {
   parentId?: string;
   queueIds?: string[];
   isSuperAdmin?: boolean;
+  billing?: { status: string; graceDaysLeft?: number; locked?: boolean };  
 };
 
 export type MeResponse = {
