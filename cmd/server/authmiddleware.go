@@ -117,6 +117,11 @@ func (s *server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
+		// Dono de empresa suspensa por falta de pagamento: só a tela de pagamento.
+		if r.URL.Path != "/api/billing/mine" && s.ownerBillingLocked(r.Context(), u) {
+			writeJSON(w, http.StatusPaymentRequired, map[string]string{"error": "assinatura em atraso: regularize o pagamento", "code": "billing_locked"})
+			return
+		}
 		ctx := context.WithValue(r.Context(), ctxUserKey, u)
 		h.ServeHTTP(w, r.WithContext(ctx))
 	}
