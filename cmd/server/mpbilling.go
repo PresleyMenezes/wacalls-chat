@@ -224,6 +224,8 @@ func (s *server) syncPreapproval(ctx context.Context, companyID string) error {
 	case "authorized":
 		if b.Status == "pending" {
 			b.Status = "active"
+			b.OverdueSince = 0
+			s.setBillingBlock(ctx, &b, false)
 		}
 	case "paused":
 		if b.OverdueSince == 0 {
@@ -280,8 +282,9 @@ func (s *server) enforceBilling(ctx context.Context, b companyBilling) {
 		}
 		s.setBillingBlock(ctx, &b, true)
 	case days > billingGraceDays:
+		// Suspensa: só o dono acessa, e apenas a tela de pagamento
+		// (ver ownerBillingLocked / ErrBillingSuspended). Não desativa a empresa.
 		b.Status = "suspended"
-		s.setBillingBlock(ctx, &b, true)
 	default:
 		b.Status = "overdue"
 	}
@@ -547,6 +550,42 @@ func (s *server) handleCompanyCancelSub(w http.ResponseWriter, r *http.Request) 
 	b.OverdueSince = 0
 	_ = s.saveBilling(r.Context(), b)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+var ErrBillingSuspended = errors.New("assinatura da empresa em atraso, fale com o administrador")
+
+// companySuspended: empresa com cobrança suspensa (e que não é cortesia).
+func (s *authStore) companySuspended(ctx context.Context, rootID string) bool {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM company_billing WHERE company_id = ? AND courtesy = 0 AND status = 'suspended'`, rootID).Scan(&n)
+	return err == nil && n > 0
+}
+
+// ownerBillingLocked: dono de uma empresa suspensa só pode usar a tela de pagamento.
+func (s *server) ownerBillingLocked(ctx context.Context, u *currentUser) bool {
+	if u == nil || u.ParentID != "" || u.IsSuperAdmin() {
+		return false
+	}
+	return s.auth.companySuspended(ctx, u.ID)
+}
+
+// billingMeta vai junto do usuário em /me e /login (só para o dono).
+func (s *server) billingMeta(ctx context.Context, userID, parentID string) map[string]any {
+	if parentID != "" {
+		return nil
+	}
+	b := s.getBilling(ctx, userID)
+	if b.Courtesy || (b.Status != "overdue" && b.Status != "suspended") {
+		return nil
+	}
+	left := 0
+	if b.OverdueSince > 0 {
+		days := int((time.Now().Unix() - b.OverdueSince) / 86400)
+		if left = billingGraceDays - days; left < 0 {
+			left = 0
+		}
+	}
+	return map[string]any{"status": b.Status, "graceDaysLeft": left, "locked": b.Status == "suspended"}
 }
 
 // planUserLimit devolve o máximo de usuários do plano da empresa (0 = sem limite).
