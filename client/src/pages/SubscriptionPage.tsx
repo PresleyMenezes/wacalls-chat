@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/stores/auth";
 import { AlertTriangle, CheckCircle2, CreditCard, Gift, Loader2, RefreshCw } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/button";
@@ -27,6 +29,30 @@ export function SubscriptionPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  // Conta suspensa: confere o pagamento a cada 10 s e, quando regularizar,
+  // libera o sistema sozinho.
+  const user = useAuth((st) => st.user);
+  const refreshAuth = useAuth((st) => st.refresh);
+  const nav = useNavigate();
+  const wasLocked = useRef(false);
+  if (user?.billing?.locked) wasLocked.current = true;
+  useEffect(() => {
+    if (!user?.billing?.locked) return;
+    const t = setInterval(() => {
+      authApi
+        .getMySubscription()
+        .then(async (r) => {
+          setSub(r);
+          if (r.status === "active") {
+            await refreshAuth();
+            nav("/chats", { replace: true });
+          }
+        })
+        .catch(() => {});
+    }, 10000);
+    return () => clearInterval(t);
+  }, [user?.billing?.locked, refreshAuth, nav]);
 
   let banner: { tone: "ok" | "warn" | "bad" | "info"; icon: typeof CheckCircle2; title: string; text: string } | null = null;
   if (sub) {
@@ -62,6 +88,11 @@ export function SubscriptionPage() {
   return (
     <AppShell>
       <div className="max-w-2xl space-y-4">
+        {user?.billing?.locked && (
+          <p className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+            O acesso ao sistema está bloqueado até a regularização do pagamento. Seus usuários não conseguem entrar enquanto isso.
+          </p>
+        )}
         <div className="flex items-center justify-between">
           <p className="text-sm text-muted-foreground">Status do plano e do pagamento da sua empresa.</p>
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
