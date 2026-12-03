@@ -56,6 +56,7 @@ func (s *server) routes() http.Handler {
 	s.registerSettingsRoutes(mux)
 
 	s.registerBillingRoutes(mux)
+	s.registerMPBillingRoutes(mux)
 	s.registerFreeTierRoutes(mux)
 	s.registerFreeTierNotifyRoutes(mux)
 	s.registerPasswordResetRoutes(mux)
