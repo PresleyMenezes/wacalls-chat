@@ -21,7 +21,7 @@ import { toastError } from "@/lib/error-toast";
 type Filter = "all" | "active" | "inactive";
 
 const fmtDate = (ts: number) =>
-  ts ? new Date(ts * 1000).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" }) : "—";
+  ts ? new Date(ts > 1e11 ? ts : ts * 1000).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" }) : "—";
 
 export function CompaniesPage() {
   const [rows, setRows] = useState<CompanyRow[]>([]);
