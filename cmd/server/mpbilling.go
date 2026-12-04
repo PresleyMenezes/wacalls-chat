@@ -519,7 +519,10 @@ func (s *server) handleCompanySubscribe(w http.ResponseWriter, r *http.Request) 
 		},
 	}, &pa)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		// 422 (e não 502) para a mensagem do Mercado Pago chegar até a tela:
+		// proxies costumam trocar o corpo de respostas 502 por uma página própria.
+		slog.Error("mp: criar assinatura", "company", id, "err", err)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
 	}
 	b.PlanID = plan.ID
@@ -541,7 +544,8 @@ func (s *server) handleCompanyCancelSub(w http.ResponseWriter, r *http.Request) 
 	b := s.getBilling(r.Context(), id)
 	if b.MPID != "" {
 		if err := mpDo(r.Context(), http.MethodPut, "/preapproval/"+url.PathEscape(b.MPID), map[string]string{"status": "cancelled"}, nil); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			slog.Error("mp: cancelar assinatura", "company", id, "err", err)
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return
 		}
 	}
