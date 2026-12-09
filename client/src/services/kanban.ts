@@ -23,8 +23,11 @@ export const getBoard = (id: string) =>
   apiGet<BoardSnapshot>(`/api/kanban/boards/${id}`);
 export const createBoard = (name: string, color: string, description = "", queueId = "") =>
   apiPost<KanbanBoard>("/api/kanban/boards", { name, color, description, queueId });
-export const updateBoard = (id: string, name: string, color: string, description: string) =>
-  put(`/api/kanban/boards/${id}`, { name, color, description });
+export const updateBoard = (id: string, name: string, color: string, description: string, archiveDays?: number) =>
+  put(`/api/kanban/boards/${id}`, { name, color, description, ...(archiveDays !== undefined ? { archiveDays } : {}) });
+export const listArchivedCards = (boardId: string) =>
+  apiGet<{ cards: KanbanCard[] }>(`/api/kanban/boards/${boardId}/archived`).then((r) => r.cards ?? []);
+export const restoreCard = (id: string) => apiPost<void>(`/api/kanban/cards/${id}/restore`, {});
 export const deleteBoard = (id: string) => apiDelete(`/api/kanban/boards/${id}`);
 
 // Columns
