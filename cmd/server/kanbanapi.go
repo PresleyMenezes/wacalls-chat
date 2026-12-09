@@ -22,6 +22,8 @@ func (s *server) registerKanbanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/kanban/boards/{id}/cards", s.requireAuth(s.handleKBCardCreate))
 	mux.HandleFunc("PUT /api/kanban/cards/{id}", s.requireAuth(s.handleKBCardUpdate))
 	mux.HandleFunc("POST /api/kanban/cards/{id}/move", s.requireAuth(s.handleKBCardMove))
+	mux.HandleFunc("GET /api/kanban/boards/{id}/archived", s.requireAuth(s.handleKBArchivedList))
+	mux.HandleFunc("POST /api/kanban/cards/{id}/restore", s.requireAuth(s.handleKBCardRestore))
 	mux.HandleFunc("DELETE /api/kanban/cards/{id}", s.requireAuth(s.handleKBCardDelete))
 
 	// Automations
@@ -226,6 +228,8 @@ func (s *server) handleKBBoardGet(w http.ResponseWriter, r *http.Request) {
 	if u := currentUserFromReq(r); u != nil {
 		s.backfillKanbanCards(r.Context(), id, cols, u.ID, u.IsSuperAdmin())
 	}
+	// Arquiva cartões concluídos/perdidos parados há mais do prazo do quadro.
+	_ = s.kanban.ArchiveStale(r.Context(), id, board.ArchiveDays)
 	cards, err := s.kanban.ListCards(r.Context(), id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -244,10 +248,19 @@ func (s *server) handleKBBoardUpdate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name, Color, Description string
 		QueueID                  string `json:"queueId"`
+		ArchiveDays              *int   `json:"archiveDays"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
+	}
+	archiveDays := -1
+	if body.ArchiveDays != nil {
+		archiveDays = *body.ArchiveDays
+		if archiveDays < 0 || archiveDays > 365 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prazo de arquivamento deve ficar entre 0 e 365 dias"})
+			return
+		}
 	}
 	if body.QueueID != "" {
 		sc, ok := s.kanbanScopeFor(r)
@@ -256,7 +269,7 @@ func (s *server) handleKBBoardUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.kanban.UpdateBoard(r.Context(), id, body.Name, body.Color, body.Description, body.QueueID); err != nil {
+	if err := s.kanban.UpdateBoard(r.Context(), id, body.Name, body.Color, body.Description, body.QueueID, archiveDays); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -534,6 +547,40 @@ func (s *server) handleKBAutomDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.kanban.DeleteAutomation(r.Context(), id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// GET /api/kanban/boards/{id}/archived — cartões arquivados do quadro.
+func (s *server) handleKBArchivedList(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.canViewBoard(r, id) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	cards, err := s.kanban.ListArchivedCards(r.Context(), id, 300)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cards": cards})
+}
+
+// POST /api/kanban/cards/{id}/restore — devolve um cartão arquivado ao quadro.
+func (s *server) handleKBCardRestore(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	card, err := s.kanban.GetCard(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	if !s.canViewBoard(r, card.BoardID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+		return
+	}
+	if err := s.kanban.RestoreCard(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
