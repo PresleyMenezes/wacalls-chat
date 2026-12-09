@@ -6,6 +6,8 @@ export type KanbanBoard = {
   ownerId?: string;
   /** Equipe (fila) dona do quadro. */
   queueId?: string;
+  /** Cartões ganhos/perdidos saem do quadro após N dias (0 = nunca). */
+  archiveDays?: number;
   createdAt: number;
 };
 
