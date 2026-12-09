@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Trash2, MessageSquare, Loader2 } from "lucide-react";
+import { Plus, Trash2, MessageSquare, Loader2, Archive } from "lucide-react";
 import {
   DndContext,
   PointerSensor,
@@ -43,6 +43,9 @@ import {
   deleteCard,
   moveCard,
   updateCard,
+  updateBoard,
+  listArchivedCards,
+  restoreCard,
 } from "@/services/kanban";
 import type {
   KanbanBoard,
@@ -195,6 +198,16 @@ function ColumnView({
   onDeleteCard: (c: KanbanCard) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id, data: { type: "column" } });
+  // Colunas de ganho/perda mostram só os mais recentes (30 por vez) para a
+  // coluna não ficar gigante; "Ver mais" libera os demais.
+  const limited = column.stageType === "won" || column.stageType === "lost";
+  const [shown, setShown] = useState(30);
+  const ordered = useMemo(
+    () => (limited ? [...cards].sort((a, b) => b.updatedAt - a.updatedAt) : cards),
+    [cards, limited],
+  );
+  const total = cards.length;
+  cards = limited ? ordered.slice(0, shown) : cards;
   return (
     <div
       ref={setNodeRef}
@@ -207,7 +220,7 @@ function ColumnView({
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full" style={{ background: column.color || "#4E93FF" }} />
           <p className="text-sm font-semibold">{column.name}</p>
-          <span className="text-xs text-muted-foreground">{cards.length}</span>
+          <span className="text-xs text-muted-foreground">{total}</span>
         </div>
         {canEdit && (
           <button
@@ -241,6 +254,16 @@ function ColumnView({
           )}
         </div>
       </SortableContext>
+      {limited && total > shown && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-2"
+          onClick={() => setShown((n) => n + 30)}
+        >
+          Ver mais ({total - shown} restantes)
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="sm"
@@ -305,6 +328,11 @@ export default function KanbanPage() {
   const [dragCard, setDragCard] = useState<KanbanCard | null>(null);
   const [teams, setTeams] = useState<Queue[]>([]);
   const [newBoardTeam, setNewBoardTeam] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archived, setArchived] = useState<KanbanCard[]>([]);
+  const [archivedLoading, setArchivedLoading] = useState(false);
+  const [archiveDaysInput, setArchiveDaysInput] = useState("7");
+  const [savingArchive, setSavingArchive] = useState(false);
   const me = useAuth((s) => s.user);
   // Dono da empresa (sem parentId) e administradores gerenciam quadros;
   // atendentes só movem cartões. O servidor valida tudo de novo.
@@ -364,6 +392,54 @@ export default function KanbanPage() {
       toast.error((e as Error).message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const activeBoard = boards.find((b) => b.id === activeBoardId);
+
+  const openArchive = async () => {
+    if (!activeBoardId) return;
+    setArchiveDaysInput(String(activeBoard?.archiveDays ?? 7));
+    setArchiveOpen(true);
+    setArchivedLoading(true);
+    try {
+      setArchived(await listArchivedCards(activeBoardId));
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setArchivedLoading(false);
+    }
+  };
+
+  const saveArchiveDays = async () => {
+    if (!activeBoard) return;
+    const n = parseInt(archiveDaysInput, 10);
+    if (!(n >= 0 && n <= 365)) {
+      toast.error("Informe um prazo entre 0 e 365 dias (0 = nunca arquivar).");
+      return;
+    }
+    setSavingArchive(true);
+    try {
+      await updateBoard(activeBoard.id, activeBoard.name, activeBoard.color, activeBoard.description, n);
+      toast.success(n === 0 ? "Arquivamento automático desligado." : `Cartões concluídos serão arquivados após ${n} dia(s).`);
+      await loadBoards();
+      await loadSnapshot(activeBoard.id);
+      setArchived(await listArchivedCards(activeBoard.id));
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSavingArchive(false);
+    }
+  };
+
+  const handleRestore = async (c: KanbanCard) => {
+    try {
+      await restoreCard(c.id);
+      setArchived((list) => list.filter((x) => x.id !== c.id));
+      await loadSnapshot(activeBoardId);
+      toast.success("Cartão restaurado no quadro.");
+    } catch (e) {
+      toast.error((e as Error).message);
     }
   };
 
@@ -609,6 +685,11 @@ export default function KanbanPage() {
               Equipe: {teamName(boards.find((x) => x.id === activeBoardId)?.queueId)}
             </span>
           )}
+          {activeBoardId && (
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => void openArchive()}>
+              <Archive className="h-4 w-4" /> Arquivados
+            </Button>
+          )}
           {canManage && activeBoardId && (
             <Button
               variant="ghost"
@@ -695,6 +776,53 @@ export default function KanbanPage() {
           </DndContext>
         )}
       </div>
+
+      {/* Arquivados */}
+      <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Cartões arquivados</DialogTitle>
+          </DialogHeader>
+          {canManage && (
+            <div className="rounded-md border p-3">
+              <label className="text-xs font-medium">Arquivar cartões concluídos/perdidos após (dias)</label>
+              <div className="mt-1 flex gap-2">
+                <Input
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={archiveDaysInput}
+                  onChange={(e) => setArchiveDaysInput(e.target.value)}
+                  className="w-28"
+                />
+                <Button size="sm" onClick={() => void saveArchiveDays()} disabled={savingArchive}>
+                  {savingArchive && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Salvar
+                </Button>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">0 = nunca arquivar. Vale só para este quadro.</p>
+            </div>
+          )}
+          <div className="max-h-80 space-y-1 overflow-auto">
+            {archivedLoading && <Loader2 className="mx-auto h-4 w-4 animate-spin text-muted-foreground" />}
+            {!archivedLoading && archived.length === 0 && (
+              <p className="py-6 text-center text-sm text-muted-foreground">Nenhum cartão arquivado.</p>
+            )}
+            {archived.map((c) => (
+              <div key={c.id} className="flex items-center justify-between rounded border px-2 py-1.5 text-sm">
+                <div className="min-w-0">
+                  <div className="truncate font-medium">{c.title}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {new Date(c.updatedAt * 1000).toLocaleDateString("pt-BR")}
+                  </div>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => void handleRestore(c)}>
+                  Restaurar
+                </Button>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* New board */}
       <Dialog open={creatingBoard} onOpenChange={setCreatingBoard}>
