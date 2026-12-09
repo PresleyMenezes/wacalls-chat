@@ -24,6 +24,9 @@ type kanbanBoard struct {
 	// equipes em que estão vinculados.
 	QueueID   string `json:"queueId"`
 	CreatedAt int64  `json:"createdAt"`
+	// ArchiveDays: cartões nas etapas de ganho/perda saem do quadro após N dias
+	// (ficam em "Arquivados"). 0 = nunca arquivar.
+	ArchiveDays int `json:"archiveDays"`
 }
 
 type kanbanColumn struct {
@@ -136,6 +139,9 @@ func newKanbanStore(ctx context.Context, db *sql.DB) (*kanbanStore, error) {
 	_, _ = db.ExecContext(ctx, `ALTER TABLE kanban_columns ADD COLUMN stage_type TEXT NOT NULL DEFAULT 'open'`)
 	// Equipe (fila) dona do quadro.
 	_, _ = db.ExecContext(ctx, `ALTER TABLE kanban_boards ADD COLUMN queue_id TEXT NOT NULL DEFAULT ''`)
+	// Arquivamento automático de cartões concluídos.
+	_, _ = db.ExecContext(ctx, `ALTER TABLE kanban_boards ADD COLUMN archive_days INTEGER NOT NULL DEFAULT 7`)
+	_, _ = db.ExecContext(ctx, `ALTER TABLE kanban_cards ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`)
 	return &kanbanStore{db: db}, nil
 }
 
@@ -145,13 +151,13 @@ func (s *kanbanStore) ListBoards(ctx context.Context, tenantID string, isSuperAd
 	var rows *sql.Rows
 	var err error
 	if isSuperAdmin {
-		rows, err = s.db.QueryContext(ctx, `SELECT id,name,color,description,owner_id,COALESCE(queue_id,''),created_at FROM kanban_boards ORDER BY created_at ASC`)
+		rows, err = s.db.QueryContext(ctx, `SELECT id,name,color,description,owner_id,COALESCE(queue_id,''),created_at,COALESCE(archive_days,7) FROM kanban_boards ORDER BY created_at ASC`)
 	} else {
 		// Isolamento por empresa: boards são persistidos contra a raiz do
 		// tenant (ver CreateBoard), então todo admin/operador da mesma
 		// empresa enxerga os mesmos boards, e nenhuma outra empresa vê os
 		// seus — mesma lógica já usada em Filas.
-		rows, err = s.db.QueryContext(ctx, `SELECT id,name,color,description,owner_id,COALESCE(queue_id,''),created_at FROM kanban_boards WHERE owner_id = ? OR owner_id = '' ORDER BY created_at ASC`, tenantID)
+		rows, err = s.db.QueryContext(ctx, `SELECT id,name,color,description,owner_id,COALESCE(queue_id,''),created_at,COALESCE(archive_days,7) FROM kanban_boards WHERE owner_id = ? OR owner_id = '' ORDER BY created_at ASC`, tenantID)
 	}
 	if err != nil {
 		return nil, err
@@ -160,7 +166,7 @@ func (s *kanbanStore) ListBoards(ctx context.Context, tenantID string, isSuperAd
 	out := []kanbanBoard{}
 	for rows.Next() {
 		var b kanbanBoard
-		if err := rows.Scan(&b.ID, &b.Name, &b.Color, &b.Description, &b.OwnerID, &b.QueueID, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.Name, &b.Color, &b.Description, &b.OwnerID, &b.QueueID, &b.CreatedAt, &b.ArchiveDays); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -169,9 +175,9 @@ func (s *kanbanStore) ListBoards(ctx context.Context, tenantID string, isSuperAd
 }
 
 func (s *kanbanStore) GetBoard(ctx context.Context, id string) (kanbanBoard, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,name,color,description,owner_id,COALESCE(queue_id,''),created_at FROM kanban_boards WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id,name,color,description,owner_id,COALESCE(queue_id,''),created_at,COALESCE(archive_days,7) FROM kanban_boards WHERE id = ?`, id)
 	var b kanbanBoard
-	if err := row.Scan(&b.ID, &b.Name, &b.Color, &b.Description, &b.OwnerID, &b.QueueID, &b.CreatedAt); err != nil {
+	if err := row.Scan(&b.ID, &b.Name, &b.Color, &b.Description, &b.OwnerID, &b.QueueID, &b.CreatedAt, &b.ArchiveDays); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return kanbanBoard{}, ErrKanbanNotFound
 		}
@@ -188,7 +194,7 @@ func (s *kanbanStore) CreateBoard(ctx context.Context, name, color, description,
 	if color == "" {
 		color = "#6366f1"
 	}
-	b := kanbanBoard{ID: newID(), Name: name, Color: color, Description: description, OwnerID: ownerID, QueueID: queueID, CreatedAt: time.Now().Unix()}
+	b := kanbanBoard{ID: newID(), Name: name, Color: color, Description: description, OwnerID: ownerID, QueueID: queueID, CreatedAt: time.Now().Unix(), ArchiveDays: 7}
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO kanban_boards (id,name,color,description,owner_id,queue_id,created_at) VALUES (?,?,?,?,?,?,?)`,
 		b.ID, b.Name, b.Color, b.Description, b.OwnerID, b.QueueID, b.CreatedAt); err != nil {
@@ -207,10 +213,12 @@ func (s *kanbanStore) CreateBoard(ctx context.Context, name, color, description,
 	return b, nil
 }
 
-func (s *kanbanStore) UpdateBoard(ctx context.Context, id, name, color, description, queueID string) error {
+// archiveDays < 0 mantém o valor atual.
+func (s *kanbanStore) UpdateBoard(ctx context.Context, id, name, color, description, queueID string, archiveDays int) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE kanban_boards SET name=?, color=?, description=?, queue_id=CASE WHEN ?='' THEN queue_id ELSE ? END WHERE id=?`,
-		strings.TrimSpace(name), color, description, queueID, queueID, id)
+		`UPDATE kanban_boards SET name=?, color=?, description=?, queue_id=CASE WHEN ?='' THEN queue_id ELSE ? END,
+		 archive_days=CASE WHEN ? < 0 THEN archive_days ELSE ? END WHERE id=?`,
+		strings.TrimSpace(name), color, description, queueID, queueID, archiveDays, archiveDays, id)
 	if err != nil {
 		return err
 	}
@@ -342,7 +350,7 @@ func (s *kanbanStore) DeleteColumn(ctx context.Context, id string) error {
 func (s *kanbanStore) ListCards(ctx context.Context, boardID string) ([]kanbanCard, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id,board_id,column_id,title,description,color,position,session_id,chat_jid,assignee_id,due_at,created_at,updated_at
-		 FROM kanban_cards WHERE board_id = ? ORDER BY position ASC, created_at ASC`, boardID)
+		 FROM kanban_cards WHERE board_id = ? AND archived_at = 0 ORDER BY position ASC, created_at ASC`, boardID)
 	if err != nil {
 		return nil, err
 	}
@@ -357,6 +365,58 @@ func (s *kanbanStore) ListCards(ctx context.Context, boardID string) ([]kanbanCa
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ArchiveStale arquiva os cartões das etapas de ganho/perda parados há mais
+// de `days` dias. Chamado ao abrir o quadro. days <= 0 desliga o arquivamento.
+func (s *kanbanStore) ArchiveStale(ctx context.Context, boardID string, days int) error {
+	if days <= 0 {
+		return nil
+	}
+	now := time.Now().Unix()
+	cutoff := now - int64(days)*86400
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE kanban_cards SET archived_at = ?
+		 WHERE board_id = ? AND archived_at = 0 AND updated_at < ?
+		   AND column_id IN (SELECT id FROM kanban_columns WHERE board_id = ? AND stage_type IN ('won','lost'))`,
+		now, boardID, cutoff, boardID)
+	return err
+}
+
+// ListArchivedCards devolve os cartões arquivados do quadro, mais recentes primeiro.
+func (s *kanbanStore) ListArchivedCards(ctx context.Context, boardID string, limit int) ([]kanbanCard, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,board_id,column_id,title,description,color,position,session_id,chat_jid,assignee_id,due_at,created_at,updated_at
+		 FROM kanban_cards WHERE board_id = ? AND archived_at > 0 ORDER BY updated_at DESC LIMIT ?`, boardID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []kanbanCard{}
+	for rows.Next() {
+		var c kanbanCard
+		if err := rows.Scan(&c.ID, &c.BoardID, &c.ColumnID, &c.Title, &c.Description, &c.Color, &c.Position,
+			&c.SessionID, &c.ChatJID, &c.AssigneeID, &c.DueAt, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// RestoreCard tira o cartão do arquivo e reinicia a contagem de dias.
+func (s *kanbanStore) RestoreCard(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE kanban_cards SET archived_at = 0, updated_at = ? WHERE id = ?`, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrKanbanNotFound
+	}
+	return nil
 }
 
 func (s *kanbanStore) CardsByChat(ctx context.Context, sessionID, chatJID string) ([]kanbanCard, error) {
@@ -492,7 +552,7 @@ func (s *kanbanStore) MoveCard(ctx context.Context, id, columnID string, positio
 		return err
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE kanban_cards SET column_id = ?, position = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE kanban_cards SET column_id = ?, position = ?, updated_at = ?, archived_at = 0 WHERE id = ?`,
 		columnID, position, time.Now().Unix(), id)
 	if err != nil {
 		return err
