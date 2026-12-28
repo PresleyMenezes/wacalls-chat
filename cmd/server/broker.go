@@ -450,6 +450,12 @@ func (b *Broker) emitMessage(m MessageRow) {
 	})
 }
 
+func (b *Broker) emitMessageAck(sessionID, chatJID string, ids []string, ack int) {
+	b.deliverScoped(sessionID, map[string]any{
+		"type": "message-ack", "sessionId": sessionID, "chatJid": chatJID, "ids": ids, "ack": ack,
+	})
+}
+
 func (b *Broker) emitChatMeta(m ChatMeta) {
 	b.deliverScoped(m.SessionID, map[string]any{
 		"type": "chat-meta",
