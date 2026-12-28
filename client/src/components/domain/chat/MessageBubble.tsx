@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   Ban,
+  Check,
+  CheckCheck,
   CheckSquare,
   ChevronDown,
   Copy,
@@ -430,6 +432,11 @@ export const MessageBubble = ({ message, showSender, onForward, onSelect, onEdit
         <div className={`mt-0.5 flex items-center justify-end gap-1 text-[10px] ${mine ? "text-primary-foreground/70" : "text-muted-foreground"}`}>
           {message.edited && !deleted && <span className="italic">editada</span>}
           <span>{formatTime(message.ts)}</span>
+          {mine && !deleted && !message.pending && !message.failed && (
+            <span className={(message.ack ?? 0) >= 2 ? "text-sky-300" : ""}>
+              {(message.ack ?? 0) >= 1 ? <CheckCheck className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+            </span>
+          )}
         </div>
         {reactionChips.length > 0 && (
           <>
