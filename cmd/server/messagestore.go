@@ -27,6 +27,7 @@ type MessageRow struct {
 	Deleted       bool   `json:"deleted,omitempty"`
 	SentByUserID  string `json:"sentByUserId,omitempty"`
 	Forwarded     bool   `json:"forwarded,omitempty"`
+	Ack           int    `json:"ack"`
 }
 
 // ChatSummary is the per-conversation row returned by ListChats.
@@ -91,6 +92,7 @@ func newMessageStore(ctx context.Context, db *sql.DB) (*messageStore, error) {
 		`ALTER TABLE messages ADD COLUMN sent_by_user_id TEXT NOT NULL DEFAULT ''`,
 		// Marca mensagens encaminhadas (recebidas ou enviadas por aqui).
 		`ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE messages ADD COLUMN ack INTEGER NOT NULL DEFAULT 0`,
 	} {
 		_, _ = db.ExecContext(ctx, q)
 	}
@@ -245,11 +247,11 @@ func (s *messageStore) RespondedChatsInRange(ctx context.Context, sessionID stri
 
 // Get returns a single message by composite key (sessionID, id).
 func (s *messageStore) Get(ctx context.Context, sessionID, id string) (MessageRow, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, session_id, chat_jid, sender_jid, from_me, ts, kind, body, media_mime, quoted_id, edited, deleted, media_url, file_name, file_size, sender_name, forwarded
+	row := s.db.QueryRowContext(ctx, `SELECT id, session_id, chat_jid, sender_jid, from_me, ts, kind, body, media_mime, quoted_id, edited, deleted, media_url, file_name, file_size, sender_name, forwarded, ack
 		FROM messages WHERE session_id = ? AND id = ?`, sessionID, id)
 	var m MessageRow
 	var fromMe, edited, deleted, forwarded int
-	if err := row.Scan(&m.ID, &m.SessionID, &m.ChatJID, &m.SenderJID, &fromMe, &m.Ts, &m.Kind, &m.Body, &m.MediaMime, &m.QuotedID, &edited, &deleted, &m.MediaURL, &m.FileName, &m.FileSize, &m.SenderName, &forwarded); err != nil {
+	if err := row.Scan(&m.ID, &m.SessionID, &m.ChatJID, &m.SenderJID, &fromMe, &m.Ts, &m.Kind, &m.Body, &m.MediaMime, &m.QuotedID, &edited, &deleted, &m.MediaURL, &m.FileName, &m.FileSize, &m.SenderName, &forwarded, &m.Ack); err != nil {
 		if err == sql.ErrNoRows {
 			return MessageRow{}, false, nil
 		}
@@ -289,7 +291,7 @@ func (s *messageStore) ListMessages(ctx context.Context, sessionID, chatJID stri
 		limit = 50
 	}
 	args := []any{sessionID, chatJID}
-	q := `SELECT id, session_id, chat_jid, sender_jid, from_me, ts, kind, body, media_mime, quoted_id, edited, deleted, media_url, file_name, file_size, sender_name, forwarded
+	q := `SELECT id, session_id, chat_jid, sender_jid, from_me, ts, kind, body, media_mime, quoted_id, edited, deleted, media_url, file_name, file_size, sender_name, forwarded, ack
 	      FROM messages WHERE session_id = ? AND chat_jid = ?`
 	if before > 0 {
 		q += ` AND ts < ?`
@@ -306,7 +308,7 @@ func (s *messageStore) ListMessages(ctx context.Context, sessionID, chatJID stri
 	for rows.Next() {
 		var m MessageRow
 		var fromMe, edited, deleted, forwarded int
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.ChatJID, &m.SenderJID, &fromMe, &m.Ts, &m.Kind, &m.Body, &m.MediaMime, &m.QuotedID, &edited, &deleted, &m.MediaURL, &m.FileName, &m.FileSize, &m.SenderName, &forwarded); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.ChatJID, &m.SenderJID, &fromMe, &m.Ts, &m.Kind, &m.Body, &m.MediaMime, &m.QuotedID, &edited, &deleted, &m.MediaURL, &m.FileName, &m.FileSize, &m.SenderName, &forwarded, &m.Ack); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMe == 1
@@ -321,6 +323,31 @@ func (s *messageStore) ListMessages(ctx context.Context, sessionID, chatJID stri
 	// Reverse so the caller gets oldest first.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+type AckChange struct {
+	ID      string
+	ChatJID string
+}
+
+func (s *messageStore) UpdateAck(ctx context.Context, sessionID string, ids []string, ack int) ([]AckChange, error) {
+	var out []AckChange
+	for _, id := range ids {
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE messages SET ack = ? WHERE session_id = ? AND id = ? AND from_me = 1 AND ack < ?`,
+			ack, sessionID, id, ack)
+		if err != nil {
+			return out, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		var chat string
+		if err := s.db.QueryRowContext(ctx, `SELECT chat_jid FROM messages WHERE session_id = ? AND id = ?`, sessionID, id).Scan(&chat); err == nil {
+			out = append(out, AckChange{ID: id, ChatJID: chat})
+		}
 	}
 	return out, nil
 }
