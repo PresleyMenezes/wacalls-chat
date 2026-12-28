@@ -26,6 +26,7 @@ export type BrokerEvent =
   | { type: "ura-auto-attend"; sessionId: string; id: string; peer: string; peerName?: string; video: boolean; ts: number }
   | { type: "message"; sessionId: string; chatJid: string; message: ChatMessage }
   | { type: "chat-meta"; meta: ChatMeta }
+  | { type: "message-ack"; sessionId: string; chatJid: string; ids: string[]; ack: number }
   | { type: "chat-event"; event: ChatEvent }
   | { type: "flow-skip"; sessionId: string; callId: string; flowId: string; reason: string; detail: string; traceId?: string; ts: number }
   | { type: "billing-update"; userId: string; status: string; planId: string; currentPeriodEnd: number; ts: number }
