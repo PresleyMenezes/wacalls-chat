@@ -396,21 +396,9 @@ func (s *Session) handleEvent(rawEvt any) {
 	case *events.Message:
 		s.handleWAMessage(evt)
 	case *events.Receipt:
-		// Log temporário de diagnóstico: queremos ver TODO recibo que chega,
-		// não só os "ReadSelf" — pra confirmar se o evento sequer chega, e
-		// com qual Type de verdade, antes de decidir o que fazer com ele.
-		// s.log.Info("receipt event", "type", string(evt.Type), "chat", evt.Chat.String(), "isFromMe", evt.IsFromMe, "messageIds", evt.MessageIDs)
-		// ReceiptTypeReadSelf: o WhatsApp avisa quando VOCÊ leu a conversa em
-		// outro aparelho vinculado (o celular) — sincroniza esse "lido" pra
-		// cá também, marcando como lida aqui do mesmo jeito, em tempo real.
-		if evt.Type == types.ReceiptTypeReadSelf && s.mgr != nil && s.mgr.chatMeta != nil {
-			ts := evt.Timestamp.UnixMilli()
-			m, err := s.mgr.chatMeta.MarkRead(s.mgr.appCtx, s.id, evt.Chat.String(), ts)
-			s.log.Info("read-self: markread result", "chat", evt.Chat.String(), "ts", ts, "err", err, "lastReadTs", m.LastReadTs)
-			if err == nil && s.mgr.broker != nil {
-				s.mgr.broker.emitChatMeta(m)
-			}
-		}
+		s.handleReceipt(evt)
+	case *events.MarkChatAsRead:
+		s.handleMarkChatAsRead(evt)
 	}
 }
 
