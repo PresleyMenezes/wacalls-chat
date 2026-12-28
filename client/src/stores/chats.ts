@@ -315,6 +315,7 @@ export const upsertMessage = (msg: ChatMessage) => {
       const next = [...existing];
       const prevMsg = next[existingIdx];
       const merged: ChatMessage = { ...prevMsg, ...msg };
+      merged.ack = Math.max(prevMsg.ack ?? 0, msg.ack ?? 0);
       // When a delete (revoke) update arrives, preserve the previous content
       // locally so the operator can still read what the contact had sent.
       if (effectivelyDeleted && !prevMsg.deleted) {
@@ -420,6 +421,27 @@ export const ensureChatsWired = (): void => {
   eventStream.on((ev: BrokerEvent) => {
     if (ev.type === "message") upsertMessage(ev.message);
     if (ev.type === "chat-meta") upsertMeta(ev.meta);
+    if (ev.type === "message-ack") applyMessageAck(ev.sessionId, ev.chatJid, ev.ids, ev.ack);
+  });
+};
+
+const applyMessageAck = (sessionId: string, chatJid: string, ids: string[], ack: number) => {
+  useChats.setState((s) => {
+    const perSession = { ...(s.messagesBySession[sessionId] ?? {}) };
+    const existing = perSession[chatJid];
+    if (!existing) return {};
+    const set = new Set(ids);
+    let changed = false;
+    const next = existing.map((m) => {
+      if (set.has(m.id) && (m.ack ?? 0) < ack) {
+        changed = true;
+        return { ...m, ack };
+      }
+      return m;
+    });
+    if (!changed) return {};
+    perSession[chatJid] = next;
+    return { messagesBySession: { ...s.messagesBySession, [sessionId]: perSession } };
   });
 };
 
